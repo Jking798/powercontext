@@ -29,7 +29,11 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.artifacts import ArtifactAddress, ArtifactRef
 from powercontext.builtin.artifacts.experience import Experience
-from powercontext.builtin.artifacts.topic_memory import TopicMemory, TopicMemoryProjection
+from powercontext.builtin.artifacts.topic_memory import (
+    TopicMemory,
+    TopicMemoryProjection,
+    TopicMemoryStorageInvariantError,
+)
 from powercontext.builtin.persistence.artifacts import ArtifactRepository
 from powercontext.builtin.persistence.codec import dump_model
 from powercontext.builtin.persistence.database import AsyncDatabase
@@ -263,13 +267,15 @@ class ArtifactPublicationApplication:
             TopicMemory.family,
             existing.target.artifact.artifact_id,
         )
+        if not isinstance(current, TopicMemory):
+            raise TopicMemoryStorageInvariantError("artifact-type", current.as_ref())
         target = await writer.replace_copy(connection, request.target_scope_id, current, source.content, projection)
         publication = ArtifactPublication(
             source=request.source,
             target=ArtifactAddress(scope_id=request.target_scope_id, artifact=target.as_ref()),
             content_digest=content_digest,
         )
-        await connection.execute(
+        updated = await connection.execute(
             update(ARTIFACT_PUBLICATIONS_TABLE)
             .where(
                 ARTIFACT_PUBLICATIONS_TABLE.c.target_scope_id == request.target_scope_id,
@@ -279,6 +285,9 @@ class ArtifactPublicationApplication:
             )
             .values(**_publication_row(publication))
         )
+        if updated.rowcount != 1:
+            # Roll back the new target revision if another refresh moved the publication.
+            raise ArtifactPublicationConflictError(request.idempotency_key)
         if on_commit is not None:
             await on_commit(connection, publication)
         return publication
@@ -291,12 +300,13 @@ class ArtifactPublicationApplication:
     ) -> str:
         if (
             existing.source.scope_id != request.source.scope_id
+            or existing.source.artifact.family != request.source.artifact.family
             or existing.source.artifact.artifact_id != request.source.artifact.artifact_id
         ):
             raise ArtifactPublicationConflictError(request.idempotency_key)
-        if source_digest != existing.content_digest:
-            return "replace"
-        return "idempotent"
+        if request.source.artifact.revision <= existing.source.artifact.revision:
+            return "idempotent"
+        return "idempotent" if source_digest == existing.content_digest else "replace"
 
     async def get(self, target: ArtifactAddress, /) -> ArtifactPublication | None:
         async with self._database.transaction() as connection:

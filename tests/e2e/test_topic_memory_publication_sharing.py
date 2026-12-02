@@ -17,6 +17,7 @@
 import asyncio
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -52,7 +53,7 @@ def _create_topic(client: TestClient, scope: str, word: str):
     return response
 
 
-def _request(source: str, ref: dict, target: str, key: str) -> dict:
+def _request(source: str, ref: dict[str, Any], target: str, key: str) -> dict[str, Any]:
     return {"source": {"scope_id": source, "artifact": ref}, "target_scope_id": target, "idempotency_key": key}
 
 
@@ -102,6 +103,14 @@ def test_topic_sharing_creates_and_refreshes(tmp_path: Path) -> None:
             "artifact_id": ref["artifact_id"],
             "revision": 2,
         }
+        delayed_retry = client.post("/v1/artifact-publications", json=_request(source, ref, target, "share-amber"))
+        assert delayed_retry.status_code == 201, delayed_retry.text
+        assert delayed_retry.headers["X-Artifact-Publication-Result"] == "skipped"
+        assert delayed_retry.json() == refreshed.json()
+        latest = client.get(f"/v1/scopes/{target}/artifacts/topic-memory/{target_ref['artifact_id']}")
+        assert latest.status_code == 200, latest.text
+        assert latest.json()["revision"] == refreshed_ref["revision"]
+        assert latest.json()["content"]["title"] == "cobalt"
         assert len(client.get(f"/v1/scopes/{target}/artifacts/topic-memory").json()["items"]) == 1
         assert _publication_count(database) == 1
         with sqlite3.connect(database) as connection:
