@@ -691,16 +691,23 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "publication record; other "
                 "supported families retain their "
                 "existing behavior. Topic Memory "
-                "publication requires scope.admin "
-                "in both Scopes and atomically "
-                "copies the exact revision with "
-                "its retrieval indexes into a new "
-                "target identity. Tags and direct "
-                "Sources are not copied. "
-                "Completed idempotent retries do "
-                "not require embedding inference. "
-                "Deliver a user-selected exact "
-                "Artifact revision to an "
+                "publication requires "
+                "scope.contribute in both Scopes "
+                "and atomically copies the exact "
+                "revision with its retrieval "
+                "indexes. The first publication "
+                "creates a target identity. "
+                "Reusing its publication key for "
+                "the same source Topic Memory "
+                "appends a target revision when a "
+                "newer source revision changes "
+                "the content. Older or identical "
+                "revisions and unchanged content "
+                "return the existing publication "
+                "without embedding inference. "
+                "Tags and direct Sources are not "
+                "copied. Deliver a user-selected "
+                "exact Artifact revision to an "
                 "explicitly selected target "
                 "Scope. Never infer latest, "
                 "publish unrelated history, or "
@@ -720,6 +727,12 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "responses": {
                     "201": {
                         "description": "Independent target Artifact and its exact source provenance.",
+                        "headers": {
+                            "X-Artifact-Publication-Result": {
+                                "description": "Whether the publication created, reused, or refreshed the target copy.",
+                                "schema": {"type": "string", "enum": ["created", "skipped", "replaced"]},
+                            }
+                        },
                         "content": {
                             "application/json": {"schema": {"$ref": "#/components/schemas/ArtifactPublication"}}
                         },
@@ -15008,7 +15021,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "properties": {
                     "scope_id": {"type": "string", "maxLength": 256, "minLength": 1},
                     "artifact_id": {"type": "string", "maxLength": 128, "minLength": 1},
-                    "revision": {"type": "integer", "minimum": 1},
+                    "revision": {"type": "integer", "minimum": 1.0},
                 },
                 "additionalProperties": False,
                 "type": "object",

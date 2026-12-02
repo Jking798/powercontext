@@ -333,7 +333,7 @@ export interface paths {
         put?: never;
         /**
          * Publish one exact Artifact revision into another Scope
-         * @description Memory publication is rejected until its complete family-owned state can be created atomically in the target Scope. Prompt publication is rejected because Prompt identities must be registered operation keys. Configure the target Scope through the Artifact Create and Replace APIs instead. Profile artifacts cannot be copied or published across Scopes, whether or not the target already has a Profile. Requests for these families return HTTP 422 with code artifact_publication_unsupported and details.family. Rejection creates no target Artifact or publication record; other supported families retain their existing behavior. Topic Memory publication requires scope.admin in both Scopes and atomically copies the exact revision with its retrieval indexes into a new target identity. Tags and direct Sources are not copied. Completed idempotent retries do not require embedding inference. Deliver a user-selected exact Artifact revision to an explicitly selected target Scope. Never infer latest, publish unrelated history, or treat a handoff preview as publication authority. The returned target artifact is independent; publication does not move Sources or authorize its execution.
+         * @description Memory publication is rejected until its complete family-owned state can be created atomically in the target Scope. Prompt publication is rejected because Prompt identities must be registered operation keys. Configure the target Scope through the Artifact Create and Replace APIs instead. Profile artifacts cannot be copied or published across Scopes, whether or not the target already has a Profile. Requests for these families return HTTP 422 with code artifact_publication_unsupported and details.family. Rejection creates no target Artifact or publication record; other supported families retain their existing behavior. Topic Memory publication requires scope.contribute in both Scopes and atomically copies the exact revision with its retrieval indexes. The first publication creates a target identity. Reusing its publication key for the same source Topic Memory appends a target revision when a newer source revision changes the content. Older or identical revisions and unchanged content return the existing publication without embedding inference. Tags and direct Sources are not copied. Deliver a user-selected exact Artifact revision to an explicitly selected target Scope. Never infer latest, publish unrelated history, or treat a handoff preview as publication authority. The returned target artifact is independent; publication does not move Sources or authorize its execution.
          */
         post: operations["publish_artifact"];
         delete?: never;
@@ -5879,12 +5879,18 @@ export interface components {
             mode: components["schemas"]["AtomicMemorySearchMode"];
             hits: components["schemas"]["AtomicMemorySearchHit"][];
         };
+        PublishedFrom: {
+            scope_id: string;
+            artifact_id: string;
+            revision: number;
+        };
         TopicMemoryArtifact: {
             artifact: components["schemas"]["ArtifactReference"];
             title: string;
             summary: string;
             detail: string;
             source_refs: components["schemas"]["SourceReference"][];
+            published_from?: components["schemas"]["PublishedFrom"];
         };
         /** @description A built-in family's creation request, or the complete content of an Artifact in a loaded plugin's family. The family name selects the branch: built-in names select the built-in branch. */
         CreateArtifactRequest: components["schemas"]["CreateBuiltinArtifactRequest"] | components["schemas"]["CreatePluginArtifactRequest"];
@@ -7390,6 +7396,8 @@ export interface operations {
             /** @description Independent target Artifact and its exact source provenance. */
             201: {
                 headers: {
+                    /** @description Whether the publication created, reused, or refreshed the target copy. */
+                    "X-Artifact-Publication-Result"?: "created" | "skipped" | "replaced";
                     [name: string]: unknown;
                 };
                 content: {

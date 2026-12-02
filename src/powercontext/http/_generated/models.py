@@ -3584,6 +3584,15 @@ class ImportExternalSkillRequest(BaseModel):
     reason: Annotated[StrictStr | None, Field(max_length=2000, min_length=1)] = None
 
 
+class PublishedFrom(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1)]
+    artifact_id: Annotated[StrictStr, Field(max_length=128, min_length=1)]
+    revision: Annotated[StrictInt, Field(ge=1)]
+
+
 class TopicMemoryWriteContent(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -6143,15 +6152,6 @@ class SearchMemoryResponse(BaseModel):
     )
     mode: AtomicMemorySearchMode
     hits: list[AtomicMemorySearchHit]
-
-
-class PublishedFrom(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1)]
-    artifact_id: Annotated[StrictStr, Field(max_length=128, min_length=1)]
-    revision: Annotated[StrictInt, Field(ge=1)]
 
 
 class TopicMemoryArtifact(BaseModel):
