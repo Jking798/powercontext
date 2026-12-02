@@ -6145,6 +6145,15 @@ class SearchMemoryResponse(BaseModel):
     hits: list[AtomicMemorySearchHit]
 
 
+class PublishedFrom(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1)]
+    artifact_id: Annotated[StrictStr, Field(max_length=128, min_length=1)]
+    revision: Annotated[StrictInt, Field(ge=1)]
+
+
 class TopicMemoryArtifact(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -6154,6 +6163,7 @@ class TopicMemoryArtifact(BaseModel):
     summary: Annotated[StrictStr, Field(max_length=8000, min_length=1)]
     detail: Annotated[StrictStr, Field(max_length=125000, min_length=1)]
     source_refs: list[SourceReference]
+    published_from: PublishedFrom | None = None
 
 
 class CreateExperienceArtifactRequest(BaseModel):

@@ -23,7 +23,7 @@ from contextlib import nullcontext
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
-from sqlalchemy import insert, select
+from sqlalchemy import insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -118,6 +118,7 @@ class ArtifactPublicationApplication:
         /,
         *,
         on_commit: Callable[[AsyncConnection, ArtifactPublication], Awaitable[None]] | None = None,
+        on_result: Callable[[str], None] | None = None,
     ) -> ArtifactPublication:
         family = request.source.artifact.family
         async with (
@@ -127,13 +128,14 @@ class ArtifactPublicationApplication:
             if family in {"experience", "skill"}
             else nullcontext()
         ):
-            return await self._publish_request(request, on_commit=on_commit)
+            return await self._publish_request(request, on_commit=on_commit, on_result=on_result)
 
     async def _publish_request(
         self,
         request: ArtifactPublicationRequest,
         *,
         on_commit: Callable[[AsyncConnection, ArtifactPublication], Awaitable[None]] | None,
+        on_result: Callable[[str], None] | None = None,
     ) -> ArtifactPublication:
         if request.source.artifact.family == "atomic-memory":
             raise ArtifactPublicationUnsupportedError("atomic-memory")
@@ -144,24 +146,41 @@ class ArtifactPublicationApplication:
                 raise ScopeNotFoundError(scope_id)
         projection = None
         if request.source.artifact.family == TopicMemory.family:
-            writer = self._topic_memory_writer
-            if writer is None:
-                raise ArtifactPublicationUnsupportedError(TopicMemory.family)
-            async with self._database.transaction() as connection:
-                existing = await self._find_request(connection, request.target_scope_id, request.idempotency_key)
-                if existing is not None:
-                    return _resolve_request(existing, request)
-                source = await writer.topics.get_exact(connection, request.source.scope_id, request.source.artifact)
-            projection = await writer.prepare(source.topic.content, usage_scope_id=request.target_scope_id)
+            existing, projection = await self._prepare_topic_publication(request)
+            if existing is not None:
+                _report_result(on_result, "skipped")
+                return existing
         try:
             async with self._database.transaction() as connection:
-                return await self._publish(connection, request, projection, on_commit=on_commit)
+                return await self._publish(connection, request, projection, on_commit=on_commit, on_result=on_result)
         except IntegrityError:
             async with self._database.transaction() as connection:
                 existing = await self._find_request(connection, request.target_scope_id, request.idempotency_key)
-            if existing is None:
-                raise
-            return _resolve_request(existing, request)
+                if existing is None:
+                    raise
+                if request.source.artifact.family == TopicMemory.family:
+                    return await self._publish(
+                        connection, request, projection, on_commit=on_commit, on_result=on_result
+                    )
+                _report_result(on_result, "skipped")
+                return _resolve_request(existing, request)
+
+    async def _prepare_topic_publication(
+        self,
+        request: ArtifactPublicationRequest,
+    ) -> tuple[ArtifactPublication | None, TopicMemoryProjection | None]:
+        writer = self._topic_memory_writer
+        if writer is None:
+            raise ArtifactPublicationUnsupportedError(TopicMemory.family)
+        async with self._database.transaction() as connection:
+            existing = await self._find_request(connection, request.target_scope_id, request.idempotency_key)
+            source = await writer.topics.get_exact(connection, request.source.scope_id, request.source.artifact)
+            if existing is not None:
+                state = self._topic_reconcile_state(request, existing, _content_digest(source.topic))
+                if state == "idempotent":
+                    return existing, None
+        projection = await writer.prepare(source.topic.content, usage_scope_id=request.target_scope_id)
+        return None, projection
 
     async def _publish(
         self,
@@ -170,15 +189,27 @@ class ArtifactPublicationApplication:
         projection: TopicMemoryProjection | None = None,
         *,
         on_commit: Callable[[AsyncConnection, ArtifactPublication], Awaitable[None]] | None = None,
+        on_result: Callable[[str], None] | None = None,
     ) -> ArtifactPublication:
         source = await self._artifacts.get(connection, request.source.scope_id, request.source.artifact)
         if source.family in {"profile", "prompt"}:
             raise ArtifactPublicationUnsupportedError(source.family)
+        content_digest = _content_digest(source)
         existing = await self._find_request(connection, request.target_scope_id, request.idempotency_key)
         if existing is not None:
-            return _resolve_request(existing, request)
+            if source.family != TopicMemory.family:
+                _report_result(on_result, "skipped")
+                return _resolve_request(existing, request)
+            state = self._topic_reconcile_state(request, existing, content_digest)
+            if state == "idempotent":
+                _report_result(on_result, "skipped")
+                return existing
+            publication = await self._replace_topic_copy(
+                connection, request, existing, source, projection, content_digest, on_commit=on_commit
+            )
+            _report_result(on_result, "replaced")
+            return publication
 
-        content_digest = hashlib.sha256(dump_model(source.content, kind="artifact", name=source.family)).hexdigest()
         if source.family == TopicMemory.family:
             if self._topic_memory_writer is None or projection is None:
                 raise ArtifactPublicationUnsupportedError(TopicMemory.family)
@@ -209,7 +240,63 @@ class ArtifactPublicationApplication:
         )
         if on_commit is not None:
             await on_commit(connection, publication)
+        _report_result(on_result, "created")
         return publication
+
+    async def _replace_topic_copy(
+        self,
+        connection: AsyncConnection,
+        request: ArtifactPublicationRequest,
+        existing: ArtifactPublication,
+        source: Any,
+        projection: TopicMemoryProjection | None,
+        content_digest: str,
+        *,
+        on_commit: Callable[[AsyncConnection, ArtifactPublication], Awaitable[None]] | None,
+    ) -> ArtifactPublication:
+        writer = self._topic_memory_writer
+        if writer is None or projection is None:
+            raise ArtifactPublicationUnsupportedError(TopicMemory.family)
+        current = await self._artifacts.latest(
+            connection,
+            request.target_scope_id,
+            TopicMemory.family,
+            existing.target.artifact.artifact_id,
+        )
+        target = await writer.replace_copy(connection, request.target_scope_id, current, source.content, projection)
+        publication = ArtifactPublication(
+            source=request.source,
+            target=ArtifactAddress(scope_id=request.target_scope_id, artifact=target.as_ref()),
+            content_digest=content_digest,
+        )
+        await connection.execute(
+            update(ARTIFACT_PUBLICATIONS_TABLE)
+            .where(
+                ARTIFACT_PUBLICATIONS_TABLE.c.target_scope_id == request.target_scope_id,
+                ARTIFACT_PUBLICATIONS_TABLE.c.target_family == TopicMemory.family,
+                ARTIFACT_PUBLICATIONS_TABLE.c.target_artifact_id == existing.target.artifact.artifact_id,
+                ARTIFACT_PUBLICATIONS_TABLE.c.target_revision == existing.target.artifact.revision,
+            )
+            .values(**_publication_row(publication))
+        )
+        if on_commit is not None:
+            await on_commit(connection, publication)
+        return publication
+
+    def _topic_reconcile_state(
+        self,
+        request: ArtifactPublicationRequest,
+        existing: ArtifactPublication,
+        source_digest: str,
+    ) -> str:
+        if (
+            existing.source.scope_id != request.source.scope_id
+            or existing.source.artifact.artifact_id != request.source.artifact.artifact_id
+        ):
+            raise ArtifactPublicationConflictError(request.idempotency_key)
+        if source_digest != existing.content_digest:
+            return "replace"
+        return "idempotent"
 
     async def get(self, target: ArtifactAddress, /) -> ArtifactPublication | None:
         async with self._database.transaction() as connection:
@@ -263,6 +350,15 @@ def _resolve_request(
     if existing.source != request.source:
         raise ArtifactPublicationConflictError(request.idempotency_key)
     return existing
+
+
+def _report_result(on_result: Callable[[str], None] | None, result: str) -> None:
+    if on_result is not None:
+        on_result(result)
+
+
+def _content_digest(artifact: Any) -> str:
+    return hashlib.sha256(dump_model(artifact.content, kind="artifact", name=artifact.family)).hexdigest()
 
 
 def _publication_row(publication: ArtifactPublication) -> dict[str, object]:

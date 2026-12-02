@@ -304,9 +304,9 @@ def test_topic_memory_generic_writes_and_publication_use_scope_authority(tmp_pat
                 "target_scope_id": target,
                 "idempotency_key": "topic-publication",
             }
-            await _grant(client, target, "reader", "scope.admin")
+            await _grant(client, target, "reader", "scope.contributor")
             assert (await client.post("/v1/artifact-publications", headers=reader, json=request)).status_code == 403
-            source_grant = await _grant(client, scope, "reader", "scope.admin")
+            source_grant = await _grant(client, scope, "reader", "scope.contributor")
             published = await client.post("/v1/artifact-publications", headers=reader, json=request)
             assert published.status_code == 201, published.text
             await _grant(client, target, "reader", "scope.viewer")
@@ -316,7 +316,7 @@ def test_topic_memory_generic_writes_and_publication_use_scope_authority(tmp_pat
                 json={
                     "binding_id": source_grant["binding_id"],
                     "expected_version": source_grant["version"],
-                    "idempotency_key": "revoke-topic-admin",
+                    "idempotency_key": "revoke-topic-contributor",
                 },
             )
             assert revoked.status_code == 200

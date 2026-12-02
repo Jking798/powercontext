@@ -13687,6 +13687,22 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AtomicMemorySearchHit'
+    PublishedFrom:
+      type: object
+      additionalProperties: false
+      required: [scope_id, artifact_id, revision]
+      properties:
+        scope_id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        artifact_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        revision:
+          type: integer
+          minimum: 1
     TopicMemoryArtifact:
       type: object
       additionalProperties: false
@@ -13710,6 +13726,8 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/SourceReference"
+        published_from:
+          $ref: "#/components/schemas/PublishedFrom"
     CreateArtifactRequest:
       description: >-
         A built-in family's creation request, or the complete content of an Artifact in a loaded plugin's family.

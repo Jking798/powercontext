@@ -249,6 +249,7 @@ from powercontext.http import (
     PromptContent,
     ProposeExperienceRequest,
     ProposeSkillRequest,
+    PublishedFrom,
     RecordTaskOutcomeRequest,
     RejectCandidateRequest,
     ResolveExternalSkillRequest,
@@ -934,12 +935,22 @@ def topic_memory_search_response(value: TopicMemorySearchResult) -> SearchTopicM
 
 def topic_memory_response(value: PublishedTopicMemory) -> TopicMemoryArtifact:
     topic = value.topic
+    publication = topic.lineage.publication_source
     return TopicMemoryArtifact(
         artifact=artifact_reference(topic.as_ref()),
         title=topic.content.title,
         summary=topic.content.summary,
         detail=topic.content.detail,
         source_refs=[source_reference(reference) for reference in topic.lineage.sources],
+        published_from=(
+            PublishedFrom(
+                scope_id=publication.scope_id,
+                artifact_id=publication.artifact.artifact_id,
+                revision=publication.artifact.revision,
+            )
+            if publication is not None
+            else None
+        ),
     )
 
 

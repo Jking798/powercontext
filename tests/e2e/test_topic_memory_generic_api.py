@@ -251,28 +251,30 @@ def test_topic_lifecycle_tags_filtered_pages_and_publication_survive_restart(tmp
         if embedding:
             embedding.unavailable = True
         assert client.post("/v1/artifact-publications", json=request).json() == published.json()
-        conflict = request | {"source": {"scope_id": scope, "artifact": ref | {"revision": 2}}}
-        assert client.post("/v1/artifact-publications", json=conflict).status_code == 409
         if embedding:
             failed = client.post(
                 f"/v1/scopes/{target}/artifacts", json={"family": "topic-memory", "content": _content("failure")}
             )
             assert failed.status_code == 503, failed.text
             embedding.unavailable = False
+        updated = client.post(
+            "/v1/artifact-publications",
+            json=request | {"source": {"scope_id": scope, "artifact": ref | {"revision": 2}}},
+        )
+        assert updated.status_code == 201, updated.text
+        updated_ref = updated.json()["target"]["artifact"]
+        assert updated_ref["artifact_id"] == target_ref["artifact_id"]
+        assert updated_ref["revision"] == target_ref["revision"] + 1
         published_list = client.get(f"/v1/scopes/{target}/artifacts/topic-memory").json()["items"]
         assert len(published_list) == 1 and published_list[0]["source_count"] == 0
-        exact = client.post("/v1/topic-memory/get", json={"scope_id": target, "artifact": target_ref})
-        assert exact.status_code == 200 and exact.json()["title"] == "amber", exact.text
-        search = client.post("/v1/topic-memory/search", json={"scope_id": target, "query": "amber"})
+        exact = client.post("/v1/topic-memory/get", json={"scope_id": target, "artifact": updated_ref})
+        assert exact.status_code == 200 and exact.json()["title"] == "cobalt", exact.text
+        search = client.post("/v1/topic-memory/search", json={"scope_id": target, "query": "cobalt"})
         assert search.status_code == 200 and search.json()["hits"], search.text
-        assert (
-            client.get(f"/v1/scopes/{target}/artifacts/topic-memory/{target_ref['artifact_id']}/tags").json()["tags"]
-            == []
-        )
 
     with TestClient(_app(tmp_path, embedding)) as client:
         assert client.get(path).json()["content"] == _content("cobalt")
-        search = client.post("/v1/topic-memory/search", json={"scope_id": target, "query": "amber"})
+        search = client.post("/v1/topic-memory/search", json={"scope_id": target, "query": "cobalt"})
         assert search.status_code == 200 and search.json()["hits"], search.text
 
 

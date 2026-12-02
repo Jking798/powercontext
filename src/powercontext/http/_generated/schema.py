@@ -15004,6 +15004,16 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "type": "object",
                 "required": ["mode", "hits"],
             },
+            "PublishedFrom": {
+                "properties": {
+                    "scope_id": {"type": "string", "maxLength": 256, "minLength": 1},
+                    "artifact_id": {"type": "string", "maxLength": 128, "minLength": 1},
+                    "revision": {"type": "integer", "minimum": 1},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["scope_id", "artifact_id", "revision"],
+            },
             "TopicMemoryArtifact": {
                 "properties": {
                     "artifact": {"$ref": "#/components/schemas/ArtifactReference"},
@@ -15011,6 +15021,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "summary": {"type": "string", "maxLength": 8000, "minLength": 1},
                     "detail": {"type": "string", "maxLength": 125000, "minLength": 1},
                     "source_refs": {"items": {"$ref": "#/components/schemas/SourceReference"}, "type": "array"},
+                    "published_from": {"$ref": "#/components/schemas/PublishedFrom"},
                 },
                 "additionalProperties": False,
                 "type": "object",

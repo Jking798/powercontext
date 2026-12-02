@@ -172,3 +172,25 @@ class TopicMemoryManagementWriter:
             content,
         )
         return published.topic
+
+    async def replace_copy(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        current: TopicMemory,
+        content: BaseModel,
+        projection: TopicMemoryProjection,
+        /,
+    ) -> TopicMemory:
+        """Append the source's current content to an existing published target copy."""
+
+        if not isinstance(current, TopicMemory) or not isinstance(projection, TopicMemoryProjection):
+            raise TypeError("Topic Memory copy replacement requires a topic and prepared projection")  # noqa: TRY003
+        published = await self.topics.publish_revision(
+            connection,
+            scope_id,
+            current,
+            TopicMemoryDraft(content=content),
+            projection,
+        )
+        return published.topic

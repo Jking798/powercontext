@@ -704,7 +704,6 @@ from powercontext.http import (
     SourceTargetUpdateRequest,
     SourceType,
     SubmitSourceObservationRequest,
-    TopicMemoryArtifact,
     UnpublishRemoteSkillRequest,
     UpdateScopeRequest,
     UpdateSkillLifecycleRequest,
@@ -2784,6 +2783,7 @@ async def clear_scope_binding(
 
 async def publish_artifact(
     request: PublishArtifactRequest,
+    response: Response,
     publications: Annotated[ArtifactPublicationApplication, Depends(_require_publication_application)],
     http_request: Request,
 ) -> TransportArtifactPublication:
@@ -2791,6 +2791,7 @@ async def publish_artifact(
     principal = _require_principal() if access is not None else None
     context = _access_audit_context(PUBLISH_ARTIFACT.operation_id)
     owner_committed = False
+    publication_result: list[str] = []
 
     async def on_commit(connection, publication):
         nonlocal owner_committed
@@ -2820,6 +2821,7 @@ async def publish_artifact(
             idempotency_key=request.idempotency_key,
         ),
         **({"on_commit": on_commit} if access is not None else {}),
+        on_result=publication_result.append,
     )
     await flush_owner_writes()
     if access is None and result.target.artifact.family != "topic-memory":
@@ -2843,6 +2845,7 @@ async def publish_artifact(
         await flush_owner_writes(artifact=resource)
         if await access.artifact_owner(resource) is None:
             raise AccessUnavailableError("artifact_owner_pending")
+    response.headers["X-Artifact-Publication-Result"] = publication_result[0] if publication_result else "skipped"
     return TransportArtifactPublication.model_validate(result.model_dump(mode="json"))
 
 
@@ -3366,9 +3369,10 @@ async def search_artifacts(
 async def get_topic_memory(
     request: GetTopicMemoryRequest,
     application: Annotated[ServerApplication, Depends(_require_application)],
-) -> TopicMemoryArtifact:
+) -> JSONResponse:
     result = await application.topic_memory.for_scope(request.scope_id).get(mapping.topic_memory_get_request(request))
-    return mapping.topic_memory_response(result)
+    payload = mapping.topic_memory_response(result).model_dump(mode="json", exclude_none=True)
+    return JSONResponse(content=payload)
 
 
 async def _plugin_search_response(
@@ -7025,8 +7029,8 @@ def _publish_artifact_access(
         raise AccessInvalidRequestError("artifact-reference")
     if _mapping_text(artifact, "family") == "topic-memory":
         return (
-            (AccessAction.SCOPE_ADMIN, ResourceRef.scope(_mapping_text(source, "scope_id"))),
-            (AccessAction.SCOPE_ADMIN, ResourceRef.scope(_nested_request_value(payload, "target_scope_id"))),
+            (AccessAction.SCOPE_CONTRIBUTE, ResourceRef.scope(_mapping_text(source, "scope_id"))),
+            (AccessAction.SCOPE_CONTRIBUTE, ResourceRef.scope(_nested_request_value(payload, "target_scope_id"))),
         )
     source_resource = ResourceRef.artifact(
         _mapping_text(source, "scope_id"),
