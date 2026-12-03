@@ -120,6 +120,34 @@ def test_topic_sharing_creates_and_refreshes(tmp_path: Path) -> None:
         assert row == (2, refreshed_ref["revision"], refreshed.json()["content_digest"])
 
 
+def test_topic_sharing_reuses_existing_content_across_sources(tmp_path: Path) -> None:
+    database = tmp_path / "sharing.db"
+    with TestClient(_app(tmp_path)) as client:
+        source, middle, target = (
+            _named_scope(client, "topic-source"),
+            _named_scope(client, "topic-middle"),
+            _named_scope(client, "topic-target"),
+        )
+        created = _create_topic(client, source, "amber")
+        ref = {key: created.json()[key] for key in ("family", "artifact_id", "revision")}
+
+        direct = client.post("/v1/artifact-publications", json=_request(source, ref, target, "share-direct"))
+        assert direct.status_code == 201, direct.text
+        assert direct.headers["X-Artifact-Publication-Result"] == "created"
+
+        forward = client.post("/v1/artifact-publications", json=_request(source, ref, middle, "share-middle"))
+        assert forward.status_code == 201, forward.text
+        middle_ref = forward.json()["target"]["artifact"]
+
+        # The same Topic reaches the target again through its copy in another Scope.
+        via_copy = client.post("/v1/artifact-publications", json=_request(middle, middle_ref, target, "share-via-copy"))
+        assert via_copy.status_code == 201, via_copy.text
+        assert via_copy.headers["X-Artifact-Publication-Result"] == "skipped"
+        assert via_copy.json() == direct.json()
+        assert len(client.get(f"/v1/scopes/{target}/artifacts/topic-memory").json()["items"]) == 1
+        assert _publication_count(database) == 2
+
+
 def test_experience_publication_still_requires_target_scope_admin(tmp_path: Path) -> None:
     async def scenario() -> None:
         async with _server(tmp_path) as (_, client, _):

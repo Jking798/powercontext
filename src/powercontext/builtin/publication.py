@@ -37,6 +37,7 @@ from powercontext.builtin.artifacts.topic_memory import (
 from powercontext.builtin.persistence.artifacts import ArtifactRepository
 from powercontext.builtin.persistence.codec import dump_model
 from powercontext.builtin.persistence.database import AsyncDatabase
+from powercontext.builtin.persistence.errors import RepositoryNotFoundError
 from powercontext.builtin.persistence.experience_index import ExperienceIndex
 from powercontext.builtin.persistence.tables import ARTIFACT_PUBLICATIONS_TABLE
 from powercontext.builtin.persistence.topic_memory_management import TopicMemoryManagementWriter
@@ -179,10 +180,18 @@ class ArtifactPublicationApplication:
         async with self._database.transaction() as connection:
             existing = await self._find_request(connection, request.target_scope_id, request.idempotency_key)
             source = await writer.topics.get_exact(connection, request.source.scope_id, request.source.artifact)
+            digest = _content_digest(source.topic)
             if existing is not None:
-                state = self._topic_reconcile_state(request, existing, _content_digest(source.topic))
+                state = self._topic_reconcile_state(request, existing, digest)
                 if state == "idempotent":
                     return existing, None
+            else:
+                # The same Topic can reach a target through different copies of one publication
+                # chain. Reuse the existing copy when its content already matches, so repeated
+                # shares do not accumulate duplicate Topics in the target Scope.
+                duplicate = await self._find_published_content(connection, request.target_scope_id, digest)
+                if duplicate is not None:
+                    return duplicate, None
         projection = await writer.prepare(source.topic.content, usage_scope_id=request.target_scope_id)
         return None, projection
 
@@ -325,6 +334,41 @@ class ArtifactPublicationApplication:
                 .one_or_none()
             )
             return None if row is None else _decode_publication(row)
+
+    async def _find_published_content(
+        self,
+        connection: AsyncConnection,
+        target_scope_id: str,
+        content_digest: str,
+    ) -> ArtifactPublication | None:
+        """Return an existing live Topic copy in the target Scope with identical content."""
+        rows = (
+            (
+                await connection.execute(
+                    select(ARTIFACT_PUBLICATIONS_TABLE).where(
+                        ARTIFACT_PUBLICATIONS_TABLE.c.target_scope_id == target_scope_id,
+                        ARTIFACT_PUBLICATIONS_TABLE.c.target_family == TopicMemory.family,
+                        ARTIFACT_PUBLICATIONS_TABLE.c.content_digest == content_digest,
+                    )
+                )
+            )
+            .mappings()
+            .all()
+        )
+        for row in rows:
+            publication = _decode_publication(row)
+            try:
+                current = await self._artifacts.latest(
+                    connection,
+                    target_scope_id,
+                    TopicMemory.family,
+                    publication.target.artifact.artifact_id,
+                )
+            except RepositoryNotFoundError:
+                continue
+            if isinstance(current, TopicMemory) and current.revision == publication.target.artifact.revision:
+                return publication
+        return None
 
     async def _find_request(
         self,
